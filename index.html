@@ -138,6 +138,7 @@
     .modal label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
     .modal input, .modal select, .modal textarea { width: 100%; }
     .modal textarea { min-height: 60px; resize: vertical; }
+    .json-area { min-height: 210px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.4; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .toast {
       position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 2000;
@@ -188,12 +189,14 @@
 
     <section id="tracksView" class="view">
       <div class="card">
-        <h3 style="margin:0 0 8px;">Пройденные треки</h3>
+        <h3 style="margin:0 0 8px;">Пройденные треки и бэкап</h3>
         <div class="row">
-          <button type="button" id="gpxBtn">Импорт GPX / GeoJSON</button>
+          <button type="button" id="jsonTextBtn" class="active">JSON текстом</button>
+          <button type="button" id="jsonPasteBtn">Вставить JSON</button>
+          <button type="button" id="gpxBtn">Импорт GPX</button>
           <input type="file" id="gpxInput" accept=".gpx,.geojson,.json" multiple hidden />
-          <button type="button" id="exportAllBtn">Экспорт JSON</button>
-          <button type="button" id="importAllBtn">Импорт JSON</button>
+          <button type="button" id="exportAllBtn">Файл JSON</button>
+          <button type="button" id="importAllBtn">Файл Импорт</button>
           <input type="file" id="importAllInput" accept="application/json" hidden />
         </div>
         <div class="meta" style="margin-top:8px;">
@@ -274,6 +277,20 @@
       <button type="submit" class="active">Сохранить</button>
     </div>
   </form>
+</div>
+
+<div id="jsonModal" class="modal-backdrop">
+  <div class="modal">
+    <h3 id="jsonModalTitle" style="margin:0 0 4px;">JSON-бэкап текстом</h3>
+    <div class="meta" style="margin-bottom:8px;">Скопируйте текст для сохранения в заметках или вставьте JSON из старого бэкапа.</div>
+    <textarea id="jsonArea" class="json-area" spellcheck="false"></textarea>
+    <div class="row" style="margin-top:8px;">
+      <button type="button" id="copyJsonBtn">Копировать</button>
+      <button type="button" id="applyJsonReplaceBtn" class="active">Загрузить (заменить)</button>
+      <button type="button" id="applyJsonMergeBtn">Дописать к текущим</button>
+      <button type="button" id="closeJsonModal">Закрыть</button>
+    </div>
+  </div>
 </div>
 
 <div id="toast" class="toast"></div>
@@ -567,6 +584,85 @@ document.getElementById('gpxInput').onchange = async e => {
   renderAll();
 };
 
+// Текстовый JSON-бэкап (как в BirdLog)
+const jsonModal = document.getElementById('jsonModal');
+const jsonArea = document.getElementById('jsonArea');
+
+function openJsonModal(mode) {
+  document.getElementById('jsonModalTitle').textContent = mode === 'paste' ? 'Вставить JSON' : 'JSON текстом';
+  jsonArea.value = mode === 'paste' ? '' : JSON.stringify({ pins, tracks }, null, 2);
+  jsonModal.classList.add('open');
+  jsonArea.focus();
+}
+
+document.getElementById('jsonTextBtn').onclick = () => openJsonModal('view');
+document.getElementById('jsonPasteBtn').onclick = () => openJsonModal('paste');
+document.getElementById('closeJsonModal').onclick = () => jsonModal.classList.remove('open');
+jsonModal.addEventListener('click', e => { if (e.target === jsonModal) jsonModal.classList.remove('open'); });
+
+document.getElementById('copyJsonBtn').onclick = async () => {
+  const txt = jsonArea.value || JSON.stringify({ pins, tracks }, null, 2);
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast('JSON скопирован');
+  } catch {
+    jsonArea.select();
+    document.execCommand('copy');
+    showToast('JSON выделен/скопирован');
+  }
+};
+
+function parseBackupText(raw) {
+  const d = JSON.parse(raw);
+  if (Array.isArray(d)) return { pins: d, tracks: [] };
+  if (d && typeof d === 'object') {
+    return {
+      pins: Array.isArray(d.pins) ? d.pins : [],
+      tracks: Array.isArray(d.tracks) ? d.tracks : []
+    };
+  }
+  throw new Error('Неверный формат JSON');
+}
+
+function mergeById(existing, incoming) {
+  const mapById = new Map(existing.map(item => [item.id, item]));
+  incoming.forEach(item => {
+    const id = item.id || ('m_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+    mapById.set(id, { ...item, id });
+  });
+  return [...mapById.values()];
+}
+
+document.getElementById('applyJsonReplaceBtn').onclick = () => {
+  try {
+    const parsed = parseBackupText(jsonArea.value.trim());
+    pins = parsed.pins;
+    tracks = parsed.tracks;
+    save(DB_PINS, pins);
+    save(DB_TRACKS, tracks);
+    jsonModal.classList.remove('open');
+    renderAll();
+    showToast('Данные заменены из JSON');
+  } catch (err) {
+    alert('Ошибка JSON: ' + err.message);
+  }
+};
+
+document.getElementById('applyJsonMergeBtn').onclick = () => {
+  try {
+    const parsed = parseBackupText(jsonArea.value.trim());
+    pins = mergeById(pins, parsed.pins);
+    tracks = mergeById(tracks, parsed.tracks);
+    save(DB_PINS, pins);
+    save(DB_TRACKS, tracks);
+    jsonModal.classList.remove('open');
+    renderAll();
+    showToast('Данные дописаны из JSON');
+  } catch (err) {
+    alert('Ошибка JSON: ' + err.message);
+  }
+};
+
 document.getElementById('exportAllBtn').onclick = () => {
   const d = new Date().toISOString().slice(0, 10);
   const blob = new Blob([JSON.stringify({ pins, tracks }, null, 2)], { type: 'application/json' });
@@ -578,11 +674,15 @@ document.getElementById('exportAllBtn').onclick = () => {
 document.getElementById('importAllBtn').onclick = () => document.getElementById('importAllInput').click();
 document.getElementById('importAllInput').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
-  const d = JSON.parse(await f.text());
-  if (Array.isArray(d.pins)) { pins = d.pins; save(DB_PINS, pins); }
-  if (Array.isArray(d.tracks)) { tracks = d.tracks; save(DB_TRACKS, tracks); }
-  renderAll();
-  showToast('Бэкап загружен');
+  try {
+    const parsed = parseBackupText(await f.text());
+    pins = parsed.pins; tracks = parsed.tracks;
+    save(DB_PINS, pins); save(DB_TRACKS, tracks);
+    renderAll();
+    showToast('Бэкап загружен');
+  } catch (err) {
+    alert('Ошибка JSON: ' + err.message);
+  }
 };
 
 document.querySelectorAll('[data-quick]').forEach(btn => {
