@@ -70,8 +70,12 @@
     .stack { display: flex; flex-direction: column; gap: 8px; }
     .meta { color: var(--muted); font-size: 12px; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--card); font-size: 12px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
 
-    /* Компактные метки */
+    .pin-wrap {
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      pointer-events: auto;
+    }
     .pin-emoji {
       width: 24px; height: 24px; border-radius: 50%;
       display: grid; place-items: center; font-size: 13px; line-height: 1;
@@ -79,8 +83,23 @@
       cursor: grab;
     }
     .pin-emoji:active { cursor: grabbing; }
+    .pin-caption {
+      max-width: 118px;
+      padding: 1px 5px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.9);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-shadow: 0 1px 4px rgba(0,0,0,.4);
+    }
+    .hide-captions .pin-caption { display: none; }
 
-    /* Маркер пользователя «Я» */
     .user-marker {
       width: 26px; height: 26px; border-radius: 50%;
       display: grid; place-items: center;
@@ -90,17 +109,25 @@
     }
 
     .modal-backdrop {
-      position: fixed; inset: 0; z-index: 1000; background: rgba(2, 6, 23, 0.75);
+      position: fixed; inset: 0; z-index: 1000; background: rgba(2, 6, 23, 0.78);
       display: none; align-items: flex-end; justify-content: center; padding: 10px;
     }
     .modal-backdrop.open { display: flex; }
     .modal {
-      width: 100%; max-width: 480px; background: var(--panel); border: 1px solid var(--border);
+      width: 100%; max-width: 500px; max-height: 90vh; overflow: auto;
+      background: var(--panel); border: 1px solid var(--border);
       border-radius: 16px; padding: 14px;
     }
     .modal label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
     .modal input, .modal select, .modal textarea { width: 100%; }
-    .modal textarea { min-height: 68px; resize: vertical; }
+    .modal textarea { min-height: 60px; resize: vertical; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .toast {
+      position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 2000;
+      background: #052e16; color: #dcfce7; border: 1px solid #22c55e;
+      padding: 8px 14px; border-radius: 999px; font-size: 12px; display: none;
+    }
+    .toast.show { display: block; }
   </style>
 </head>
 <body>
@@ -125,10 +152,17 @@
 
       <div class="hud">
         <div class="row">
-          <button type="button" id="gpsPinBtn">📍 Метка здесь (GPS)</button>
-          <button type="button" id="myLocBtn">Центр на мне</button>
+          <button type="button" id="gpsPinBtn">📍 Здесь (GPS)</button>
+          <button type="button" id="myLocBtn">Я</button>
+          <button type="button" id="captionToggleBtn" class="active" title="Подписи с 13 зума">Аа</button>
         </div>
         <div class="row">
+          <select id="recSeason" title="Сезон трека">
+            <option value="winter">Зима</option>
+            <option value="thaw">Оттепель</option>
+            <option value="summer">Лето</option>
+            <option value="other">Прочее</option>
+          </select>
           <button type="button" id="recBtn">⏺ Трек</button>
           <span class="meta" id="recStatus">Готово</span>
         </div>
@@ -145,6 +179,12 @@
           <button type="button" id="importAllBtn">Импорт JSON</button>
           <input type="file" id="importAllInput" accept="application/json" hidden />
         </div>
+        <div class="meta" style="margin-top:8px;">
+          <span class="dot" style="background:#38bdf8;"></span>Зима
+          <span class="dot" style="background:#f59e0b; margin-left:8px;"></span>Оттепель
+          <span class="dot" style="background:#22c55e; margin-left:8px;"></span>Лето
+          <span class="dot" style="background:#a855f7; margin-left:8px;"></span>Прочее
+        </div>
       </div>
       <div id="tracksList" class="stack"></div>
     </section>
@@ -155,6 +195,11 @@
           <h3 style="margin:0;">Сохранённые метки</h3>
           <button type="button" id="openModalFromList" class="active">+ Установите метку</button>
         </div>
+        <div class="row" style="margin-bottom:8px;">
+          <button type="button" class="active" data-quick="all">Все</button>
+          <button type="button" data-quick="predators">Хищники + совы</button>
+          <button type="button" data-quick="check">Требуют проверки</button>
+        </div>
         <select id="filterCat" style="width:100%;"></select>
       </div>
       <div id="pinsList" class="stack"></div>
@@ -164,32 +209,63 @@
 
 <div id="pinModal" class="modal-backdrop">
   <form class="modal" id="pinForm">
-    <h3 style="margin:0 0 4px;">Новая метка</h3>
+    <h3 id="modalTitle" style="margin:0 0 4px;">Новая метка</h3>
     <div class="meta" id="coordsText">Координаты: —</div>
 
-    <label for="pinCat">Категория</label>
-    <select id="pinCat"></select>
+    <div class="grid2">
+      <div>
+        <label for="pinCat">Категория</label>
+        <select id="pinCat"></select>
+      </div>
+      <div>
+        <label for="pinStatus">Статус</label>
+        <select id="pinStatus">
+          <option value="confirmed">Подтверждено</option>
+          <option value="passage">Пролёт / кочёвка</option>
+          <option value="voice">Голос / слух</option>
+          <option value="check">Требует проверки</option>
+          <option value="escape">Вероятно эскейп</option>
+        </select>
+      </div>
+    </div>
 
-    <label for="pinTitle">Вид или название места</label>
-    <input id="pinTitle" placeholder="Например: Ремез у тростника / Канюк на полянке" required />
+    <label for="pinSpecies">Вид (подпись под меткой)</label>
+    <input id="pinSpecies" placeholder="Например: зимняк, ремез, косуля, клюква" required />
 
-    <label for="pinSeason">Сезон / дата / погода</label>
-    <input id="pinSeason" placeholder="Например: зима, -1°C или лето" />
+    <label for="pinTitle">Название места</label>
+    <input id="pinTitle" placeholder="Например: Полянка у Кондратово" required />
 
-    <label for="pinNote">Заметки</label>
-    <textarea id="pinNote" placeholder="Биотоп, поведение, съёмка..."></textarea>
+    <div class="grid2">
+      <div>
+        <label for="pinSeason">Сезон / дата / погода</label>
+        <input id="pinSeason" placeholder="28.12.2026, -1°C" />
+      </div>
+      <div>
+        <label for="pinFile">Кадр / файл камеры</label>
+        <input id="pinFile" placeholder="DSC01423" />
+      </div>
+    </div>
+
+    <label for="pinGear">Параметры съёмки</label>
+    <input id="pinGear" placeholder="4K 50p, 1/100, кроп, V30" />
+
+    <label for="pinNote">Заметки / биотоп</label>
+    <textarea id="pinNote" placeholder="Кромка леса, присада, поведение..."></textarea>
 
     <div class="row" style="justify-content:flex-end; margin-top:10px;">
       <button type="button" id="cancelModal">Отмена</button>
-      <button type="submit" class="active">Сохранить метку</button>
+      <button type="submit" class="active">Сохранить</button>
     </div>
   </form>
 </div>
 
+<div id="toast" class="toast"></div>
+
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const DB_PINS = 'birdlog_lf_pins_v2';
-const DB_TRACKS = 'birdlog_lf_tracks_v2';
+const DB_PINS = 'birdlog_lf_pins_v4';
+const DB_TRACKS = 'birdlog_lf_tracks_v4';
+const CAPTION_MIN_ZOOM = 13;
 
 const CATEGORIES = {
   raptors:    { label: 'Хищные птицы',        emoji: '🦅' },
@@ -203,9 +279,24 @@ const CATEGORIES = {
   mammal:     { label: 'Следы / звери',        emoji: '🦌' }
 };
 
+const STATUS_LABELS = {
+  confirmed: 'Подтверждено',
+  passage:   'Пролёт',
+  voice:     'Голос',
+  check:     'Проверка',
+  escape:    'Эскейп?'
+};
+
+const SEASON_META = {
+  winter: { label: 'Зима',     color: '#38bdf8' },
+  thaw:   { label: 'Оттепель', color: '#f59e0b' },
+  summer: { label: 'Лето',     color: '#22c55e' },
+  other:  { label: 'Прочее',   color: '#a855f7' }
+};
+
 let pins = load(DB_PINS, [
-  { id:'p1', lat:57.99, lng:31.35, cat:'ducks', title:'Курорт — полынья', season:'зима', note:'Проверка на шипуна' },
-  { id:'p2', lat:57.94, lng:31.46, cat:'raptors', title:'Кондратово — полянка', season:'лето / зима', note:'Канюк, перепелятник, косуля' }
+  { id:'p1', lat:57.99, lng:31.35, cat:'ducks', status:'check', species:'лебедь-шипун', title:'Курорт — полынья', season:'декабрь', file:'', gear:'', note:'Проверка на шипуна' },
+  { id:'p2', lat:57.94, lng:31.46, cat:'raptors', status:'confirmed', species:'канюк / перепелятник', title:'Кондратово — полянка', season:'лето', file:'', gear:'', note:'Рядом была косуля' }
 ]);
 let tracks = load(DB_TRACKS, []);
 
@@ -214,8 +305,12 @@ const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { 
 const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: '© Esri' });
 L.control.layers({ 'Карта': osm, 'Спутник': sat }).addTo(map);
 
+let captionsEnabled = true;
 let armPlaceMode = false;
+let editingPinId = null;
 let draftLatLng = null;
+let quickFilter = 'all';
+
 let markerLayer = L.layerGroup().addTo(map);
 let trackLayer = L.layerGroup().addTo(map);
 let userMarker = null;
@@ -230,6 +325,14 @@ function load(k, fallback) {
 }
 function save(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(showToast._tm);
+  showToast._tm = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
 function initSelects() {
   const catSel = document.getElementById('pinCat');
   const filterSel = document.getElementById('filterCat');
@@ -241,7 +344,20 @@ function initSelects() {
   });
 }
 
-// Постоянное отслеживание позиции пользователя «Я»
+function syncCaptionVisibility() {
+  const show = captionsEnabled && map.getZoom() >= CAPTION_MIN_ZOOM;
+  map.getContainer().classList.toggle('hide-captions', !show);
+}
+map.on('zoomend', syncCaptionVisibility);
+
+const capBtn = document.getElementById('captionToggleBtn');
+capBtn.onclick = () => {
+  captionsEnabled = !captionsEnabled;
+  capBtn.classList.toggle('active', captionsEnabled);
+  syncCaptionVisibility();
+};
+
+// Позиция «Я»
 const userIcon = L.divIcon({
   className: '',
   html: '<div class="user-marker">Я</div>',
@@ -254,32 +370,23 @@ function updateUserLocation(pos, centerMap = false) {
   const lng = pos.coords.longitude;
   const acc = pos.coords.accuracy || 0;
   lastUserCoords = { lat, lng };
-
   if (!userMarker) {
     userMarker = L.marker([lat, lng], { icon: userIcon, interactive: false, zIndexOffset: 900 }).addTo(map);
   } else {
     userMarker.setLatLng([lat, lng]);
   }
-
   if (acc > 0 && acc < 1500) {
     if (!userAccuracyCircle) {
-      userAccuracyCircle = L.circle([lat, lng], {
-        radius: acc, color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 0.12, weight: 1, interactive: false
-      }).addTo(map);
+      userAccuracyCircle = L.circle([lat, lng], { radius: acc, color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 0.12, weight: 1, interactive: false }).addTo(map);
     } else {
       userAccuracyCircle.setLatLng([lat, lng]).setRadius(acc);
     }
   }
-
   if (centerMap) map.setView([lat, lng], 15);
 }
 
 if (navigator.geolocation) {
-  navigator.geolocation.watchPosition(
-    pos => updateUserLocation(pos, false),
-    () => {},
-    { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
-  );
+  navigator.geolocation.watchPosition(pos => updateUserLocation(pos, false), () => {}, { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 });
 }
 
 document.querySelectorAll('.tabs button').forEach(btn => {
@@ -288,7 +395,7 @@ document.querySelectorAll('.tabs button').forEach(btn => {
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById(btn.dataset.tab).classList.add('active');
-    if (btn.dataset.tab === 'mapView') setTimeout(() => map.invalidateSize(), 60);
+    if (btn.dataset.tab === 'mapView') setTimeout(() => { map.invalidateSize(); syncCaptionVisibility(); }, 60);
   };
 });
 
@@ -304,73 +411,87 @@ fab.onclick = () => setArmed(!armPlaceMode);
 map.on('click', e => {
   if (!armPlaceMode) return;
   setArmed(false);
-  openPinModal(e.latlng.lat, e.latlng.lng);
+  openPinModal({ lat: e.latlng.lat, lng: e.latlng.lng });
 });
 
 document.getElementById('gpsPinBtn').onclick = () => {
-  if (lastUserCoords) return openPinModal(lastUserCoords.lat, lastUserCoords.lng);
+  if (lastUserCoords) return openPinModal(lastUserCoords);
   if (!navigator.geolocation) return alert('GPS недоступен');
   navigator.geolocation.getCurrentPosition(
-    pos => { updateUserLocation(pos, false); openPinModal(pos.coords.latitude, pos.coords.longitude); },
+    pos => { updateUserLocation(pos, false); openPinModal({ lat: pos.coords.latitude, lng: pos.coords.longitude }); },
     err => alert('Ошибка GPS: ' + err.message),
     { enableHighAccuracy: true }
   );
 };
 
-document.getElementById('openModalFromList').onclick = () => {
-  const c = map.getCenter();
-  openPinModal(c.lat, c.lng);
-};
-
+document.getElementById('openModalFromList').onclick = () => openPinModal(map.getCenter());
 document.getElementById('myLocBtn').onclick = () => {
   if (lastUserCoords) return map.setView([lastUserCoords.lat, lastUserCoords.lng], 15);
   if (!navigator.geolocation) return alert('GPS недоступен');
-  navigator.geolocation.getCurrentPosition(
-    pos => updateUserLocation(pos, true),
-    err => alert('Ошибка GPS: ' + err.message),
-    { enableHighAccuracy: true }
-  );
+  navigator.geolocation.getCurrentPosition(pos => updateUserLocation(pos, true), err => alert('Ошибка GPS: ' + err.message), { enableHighAccuracy: true });
 };
 
 const modal = document.getElementById('pinModal');
-function openPinModal(lat, lng) {
-  draftLatLng = { lat, lng };
-  document.getElementById('coordsText').textContent = `Координаты: ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+function openPinModal(coords, existingPin = null) {
+  editingPinId = existingPin ? existingPin.id : null;
+  draftLatLng = existingPin ? { lat: existingPin.lat, lng: existingPin.lng } : { lat: coords.lat, lng: coords.lng };
+  document.getElementById('modalTitle').textContent = existingPin ? 'Редактировать метку' : 'Новая метка';
+  document.getElementById('coordsText').textContent = `Координаты: ${draftLatLng.lat.toFixed(5)}, ${draftLatLng.lng.toFixed(5)}`;
+  document.getElementById('pinCat').value = existingPin?.cat || 'raptors';
+  document.getElementById('pinStatus').value = existingPin?.status || 'confirmed';
+  document.getElementById('pinSpecies').value = existingPin?.species || '';
+  document.getElementById('pinTitle').value = existingPin?.title || '';
+  document.getElementById('pinSeason').value = existingPin?.season || new Date().toLocaleDateString('ru-RU');
+  document.getElementById('pinFile').value = existingPin?.file || '';
+  document.getElementById('pinGear').value = existingPin?.gear || '';
+  document.getElementById('pinNote').value = existingPin?.note || '';
   modal.classList.add('open');
-  document.getElementById('pinTitle').focus();
+  document.getElementById('pinSpecies').focus();
 }
+
 function closePinModal() {
   modal.classList.remove('open');
-  document.getElementById('pinForm').reset();
+  editingPinId = null;
   draftLatLng = null;
+  document.getElementById('pinForm').reset();
 }
 document.getElementById('cancelModal').onclick = closePinModal;
 modal.addEventListener('click', e => { if (e.target === modal) closePinModal(); });
 
 document.getElementById('pinForm').onsubmit = e => {
   e.preventDefault();
-  const coords = draftLatLng || map.getCenter();
-  pins.unshift({
-    id: 'p_' + Date.now(),
-    lat: coords.lat,
-    lng: coords.lng,
+  const payload = {
+    lat: draftLatLng.lat,
+    lng: draftLatLng.lng,
     cat: document.getElementById('pinCat').value,
+    status: document.getElementById('pinStatus').value,
+    species: document.getElementById('pinSpecies').value.trim(),
     title: document.getElementById('pinTitle').value.trim(),
     season: document.getElementById('pinSeason').value.trim(),
+    file: document.getElementById('pinFile').value.trim(),
+    gear: document.getElementById('pinGear').value.trim(),
     note: document.getElementById('pinNote').value.trim()
-  });
+  };
+  if (editingPinId) {
+    pins = pins.map(p => p.id === editingPinId ? { ...p, ...payload } : p);
+  } else {
+    pins.unshift({ id: 'p_' + Date.now(), ...payload });
+  }
   save(DB_PINS, pins);
   closePinModal();
   renderAll();
+  showToast('Метка сохранена');
 };
 
 // Запись трека
 document.getElementById('recBtn').onclick = () => {
   const btn = document.getElementById('recBtn');
   const status = document.getElementById('recStatus');
+  const season = document.getElementById('recSeason').value;
   if (!watchId) {
     if (!navigator.geolocation) return alert('GPS недоступен');
-    liveTrack = { id: 't_' + Date.now(), name: 'Выход ' + new Date().toLocaleString('ru-RU'), startedAt: Date.now(), visible: true, points: [] };
+    const color = (SEASON_META[season] || SEASON_META.other).color;
+    liveTrack = { id: 't_' + Date.now(), name: 'Выход ' + new Date().toLocaleString('ru-RU'), season, startedAt: Date.now(), visible: true, points: [] };
     btn.textContent = '⏹ Стоп';
     btn.classList.add('warn');
     watchId = navigator.geolocation.watchPosition(pos => {
@@ -378,7 +499,7 @@ document.getElementById('recBtn').onclick = () => {
       liveTrack.points.push({ lat: pos.coords.latitude, lng: pos.coords.longitude, t: Date.now() });
       status.textContent = `${liveTrack.points.length} т. · ${calcKm(liveTrack.points).toFixed(2)} км`;
       if (livePolyline) map.removeLayer(livePolyline);
-      livePolyline = L.polyline(liveTrack.points.map(p => [p.lat, p.lng]), { color: '#22c55e', weight: 4 }).addTo(map);
+      livePolyline = L.polyline(liveTrack.points.map(p => [p.lat, p.lng]), { color, weight: 4 }).addTo(map);
     }, err => { status.textContent = 'GPS: ' + err.message; }, { enableHighAccuracy: true });
   } else {
     navigator.geolocation.clearWatch(watchId);
@@ -411,6 +532,7 @@ function calcKm(pts) {
 
 document.getElementById('gpxBtn').onclick = () => document.getElementById('gpxInput').click();
 document.getElementById('gpxInput').onchange = async e => {
+  const season = document.getElementById('recSeason').value;
   for (const file of e.target.files) {
     const text = await file.text();
     let pts = [];
@@ -423,7 +545,7 @@ document.getElementById('gpxInput').onchange = async e => {
       pts = coords.map(c => ({ lng: c[0], lat: c[1] }));
     }
     if (pts.length > 1) {
-      tracks.unshift({ id: 't_' + Date.now() + '_' + Math.random().toString(36).slice(2,5), name: file.name, startedAt: Date.now(), distanceKm: calcKm(pts), visible: true, points: pts });
+      tracks.unshift({ id: 't_' + Date.now() + '_' + Math.random().toString(36).slice(2,5), name: file.name, season, startedAt: Date.now(), distanceKm: calcKm(pts), visible: true, points: pts });
     }
   }
   save(DB_TRACKS, tracks);
@@ -431,10 +553,11 @@ document.getElementById('gpxInput').onchange = async e => {
 };
 
 document.getElementById('exportAllBtn').onclick = () => {
+  const d = new Date().toISOString().slice(0, 10);
   const blob = new Blob([JSON.stringify({ pins, tracks }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'birdlog-backup.json';
+  a.download = `birdlog-${d}.json`;
   a.click();
 };
 document.getElementById('importAllBtn').onclick = () => document.getElementById('importAllInput').click();
@@ -444,18 +567,59 @@ document.getElementById('importAllInput').onchange = async e => {
   if (Array.isArray(d.pins)) { pins = d.pins; save(DB_PINS, pins); }
   if (Array.isArray(d.tracks)) { tracks = d.tracks; save(DB_TRACKS, tracks); }
   renderAll();
+  showToast('Бэкап загружен');
 };
 
+document.querySelectorAll('[data-quick]').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('[data-quick]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    quickFilter = btn.dataset.quick;
+    renderPinsList();
+  };
+});
 document.getElementById('filterCat').onchange = renderPinsList;
 
-function makeIcon(cat) {
-  const emoji = (CATEGORIES[cat] || CATEGORIES.otherbirds).emoji;
-  return L.divIcon({ className: '', html: `<div class="pin-emoji">${emoji}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] });
+function makeIcon(p) {
+  const cfg = CATEGORIES[p.cat] || CATEGORIES.otherbirds;
+  const caption = esc((p.species && p.species.trim()) || p.title || cfg.label);
+  return L.divIcon({
+    className: '',
+    html: `<div class="pin-wrap"><div class="pin-emoji">${cfg.emoji}</div><div class="pin-caption">${caption}</div></div>`,
+    iconSize: [122, 44],
+    iconAnchor: [61, 12]
+  });
 }
 
 function popupHtml(p) {
   const cfg = CATEGORIES[p.cat] || CATEGORIES.otherbirds;
-  return `<b>${cfg.emoji} ${esc(p.title)}</b><br><span style="opacity:.8">${esc(cfg.label)}${p.season ? ' · ' + esc(p.season) : ''}</span>${p.note ? '<br>' + esc(p.note) : ''}`;
+  const st = STATUS_LABELS[p.status || 'confirmed'] || '';
+  const extra = [
+    p.species ? `<b>Вид:</b> ${esc(p.species)}` : '',
+    st ? `<b>Статус:</b> ${esc(st)}` : '',
+    p.season ? `<b>Сезон:</b> ${esc(p.season)}` : '',
+    p.file ? `<b>Кадр:</b> ${esc(p.file)}` : '',
+    p.gear ? `<b>Съёмка:</b> ${esc(p.gear)}` : '',
+    p.note ? esc(p.note) : ''
+  ].filter(Boolean).join('<br>');
+  return `<b>${cfg.emoji} ${esc(p.title)}</b><br>${extra}<br><button type="button" onclick="window.__editPin('${p.id}')" style="margin-top:6px;">Изменить</button>`;
+}
+
+window.__editPin = id => {
+  const p = pins.find(x => x.id === id);
+  if (p) openPinModal(p, p);
+};
+
+function postDraft(p) {
+  const cfg = CATEGORIES[p.cat] || CATEGORIES.otherbirds;
+  return [
+    `${cfg.emoji} ${p.species || p.title}`,
+    `Место: ${p.title} (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`,
+    p.season ? `Дата/погода: ${p.season}` : '',
+    p.status ? `Статус: ${STATUS_LABELS[p.status] || p.status}` : '',
+    p.gear ? `Съёмка: ${p.gear}${p.file ? ' · ' + p.file : ''}` : '',
+    p.note || ''
+  ].filter(Boolean).join('\n');
 }
 
 function renderAll() {
@@ -464,35 +628,28 @@ function renderAll() {
 
   markerLayer.clearLayers();
   pins.forEach(p => {
-    const marker = L.marker([p.lat, p.lng], { icon: makeIcon(p.cat), draggable: true })
-      .bindPopup(popupHtml(p))
-      .addTo(markerLayer);
-
+    const marker = L.marker([p.lat, p.lng], { icon: makeIcon(p), draggable: true }).bindPopup(popupHtml(p)).addTo(markerLayer);
     let isDragging = false;
-    marker.on('dragstart', () => {
-      isDragging = true;
-      marker.closePopup();
-    });
+    marker.on('dragstart', () => { isDragging = true; marker.closePopup(); });
     marker.on('dragend', e => {
       const ll = e.target.getLatLng();
-      p.lat = ll.lat;
-      p.lng = ll.lng;
+      p.lat = ll.lat; p.lng = ll.lng;
       save(DB_PINS, pins);
       marker.setPopupContent(popupHtml(p));
       renderPinsList();
       setTimeout(() => { isDragging = false; }, 120);
     });
-    marker.on('click', () => {
-      if (!isDragging) marker.openPopup();
-    });
+    marker.on('click', () => { if (!isDragging) marker.openPopup(); });
   });
 
   trackLayer.clearLayers();
   tracks.forEach(t => {
     if (!t.visible || !t.points?.length) return;
-    L.polyline(t.points.map(p => [p.lat, p.lng]), { color: '#38bdf8', weight: 4 }).addTo(trackLayer);
+    const color = (SEASON_META[t.season] || SEASON_META.winter).color;
+    L.polyline(t.points.map(p => [p.lat, p.lng]), { color, weight: 4 }).addTo(trackLayer);
   });
 
+  syncCaptionVisibility();
   renderTracksList();
   renderPinsList();
 }
@@ -501,26 +658,28 @@ function renderTracksList() {
   const box = document.getElementById('tracksList');
   box.innerHTML = tracks.length ? '' : '<div class="card meta">Треков пока нет. Нажмите «⏺ Трек» на карте или загрузите GPX.</div>';
   tracks.forEach(t => {
+    const sm = SEASON_META[t.season] || SEASON_META.winter;
     const el = document.createElement('div');
     el.className = 'card';
     el.innerHTML = `
       <div class="row" style="justify-content:space-between;">
-        <strong>${esc(t.name)}</strong>
+        <strong><span class="dot" style="background:${sm.color};"></span>${esc(t.name)}</strong>
         <span class="pill">${(t.distanceKm ?? calcKm(t.points || [])).toFixed(2)} км</span>
       </div>
-      <div class="meta" style="margin:4px 0 8px;">Точек: ${t.points?.length || 0} · ${new Date(t.startedAt || Date.now()).toLocaleDateString('ru-RU')}</div>
+      <div class="meta" style="margin:4px 0 8px;">${sm.label} · Точек: ${t.points?.length || 0} · ${new Date(t.startedAt || Date.now()).toLocaleDateString('ru-RU')}</div>
       <div class="row">
+        <select data-season="${t.id}">
+          ${Object.entries(SEASON_META).map(([k, v]) => `<option value="${k}" ${t.season === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+        </select>
         <button type="button" data-zoom="${t.id}">На карте</button>
         <button type="button" data-vis="${t.id}">${t.visible ? 'Скрыть' : 'Показать'}</button>
         <button type="button" class="warn" data-del="${t.id}">Удалить</button>
       </div>
     `;
+    el.querySelector('[data-season]').onchange = e => { t.season = e.target.value; save(DB_TRACKS, tracks); renderAll(); };
     el.querySelector('[data-zoom]').onclick = () => {
       document.querySelector('[data-tab="mapView"]').click();
-      setTimeout(() => {
-        map.invalidateSize();
-        if (t.points?.length) map.fitBounds(L.latLngBounds(t.points.map(p => [p.lat, p.lng])), { padding: [24, 24] });
-      }, 80);
+      setTimeout(() => { map.invalidateSize(); if (t.points?.length) map.fitBounds(L.latLngBounds(t.points.map(p => [p.lat, p.lng])), { padding: [24, 24] }); }, 80);
     };
     el.querySelector('[data-vis]').onclick = () => { t.visible = !t.visible; save(DB_TRACKS, tracks); renderAll(); };
     el.querySelector('[data-del]').onclick = () => { tracks = tracks.filter(x => x.id !== t.id); save(DB_TRACKS, tracks); renderAll(); };
@@ -531,27 +690,41 @@ function renderTracksList() {
 function renderPinsList() {
   const filter = document.getElementById('filterCat').value;
   const box = document.getElementById('pinsList');
-  const list = pins.filter(p => filter === 'all' || p.cat === filter);
-  box.innerHTML = list.length ? '' : '<div class="card meta">Меток в этой категории нет.</div>';
+  const list = pins.filter(p => {
+    if (filter !== 'all' && p.cat !== filter) return false;
+    if (quickFilter === 'predators') return p.cat === 'raptors' || p.cat === 'owls';
+    if (quickFilter === 'check') return p.status === 'check' || p.status === 'escape';
+    return true;
+  });
+  box.innerHTML = list.length ? '' : '<div class="card meta">Меток по этому фильтру нет.</div>';
   list.forEach(p => {
     const cfg = CATEGORIES[p.cat] || CATEGORIES.otherbirds;
+    const st = STATUS_LABELS[p.status || 'confirmed'] || '';
     const el = document.createElement('div');
     el.className = 'card';
     el.innerHTML = `
       <div class="row" style="justify-content:space-between;">
         <strong>${cfg.emoji} ${esc(p.title)}</strong>
-        <span class="pill">${esc(cfg.label)}</span>
+        <span class="pill">${esc(st)}</span>
       </div>
-      <div class="meta" style="margin:4px 0 8px;">${p.season ? esc(p.season) + ' · ' : ''}${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}</div>
+      <div class="meta" style="margin:4px 0 6px;">${p.species ? 'Вид: <b>' + esc(p.species) + '</b> · ' : ''}${esc(cfg.label)}${p.season ? ' · ' + esc(p.season) : ''}</div>
+      <div class="meta" style="margin-bottom:6px;">${[p.file ? 'Кадр: ' + esc(p.file) : '', p.gear ? esc(p.gear) : '', `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`].filter(Boolean).join(' · ')}</div>
       <div class="meta" style="margin-bottom:8px;">${esc(p.note || '')}</div>
       <div class="row">
         <button type="button" data-go="${p.id}">На карте</button>
+        <button type="button" data-edit="${p.id}">Изменить</button>
+        <button type="button" data-copy="${p.id}">Текст поста</button>
         <button type="button" class="warn" data-del="${p.id}">Удалить</button>
       </div>
     `;
     el.querySelector('[data-go]').onclick = () => {
       document.querySelector('[data-tab="mapView"]').click();
       setTimeout(() => { map.invalidateSize(); map.setView([p.lat, p.lng], 15); }, 80);
+    };
+    el.querySelector('[data-edit]').onclick = () => openPinModal(p, p);
+    el.querySelector('[data-copy]').onclick = async () => {
+      try { await navigator.clipboard.writeText(postDraft(p)); showToast('Текст поста скопирован'); }
+      catch { alert(postDraft(p)); }
     };
     el.querySelector('[data-del]').onclick = () => { pins = pins.filter(x => x.id !== p.id); save(DB_PINS, pins); renderAll(); };
     box.appendChild(el);
