@@ -70,10 +70,23 @@
     .stack { display: flex; flex-direction: column; gap: 8px; }
     .meta { color: var(--muted); font-size: 12px; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--card); font-size: 12px; }
+
+    /* Компактные метки */
     .pin-emoji {
-      width: 32px; height: 32px; border-radius: 50%;
-      display: grid; place-items: center; font-size: 17px;
-      background: #111827; border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.45);
+      width: 24px; height: 24px; border-radius: 50%;
+      display: grid; place-items: center; font-size: 13px; line-height: 1;
+      background: #111827; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.45);
+      cursor: grab;
+    }
+    .pin-emoji:active { cursor: grabbing; }
+
+    /* Маркер пользователя «Я» */
+    .user-marker {
+      width: 26px; height: 26px; border-radius: 50%;
+      display: grid; place-items: center;
+      background: #2563eb; color: #fff; font-weight: 800; font-size: 13px; line-height: 1;
+      border: 2.5px solid #fff;
+      box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.28), 0 2px 8px rgba(0,0,0,.45);
     }
 
     .modal-backdrop {
@@ -205,6 +218,9 @@ let armPlaceMode = false;
 let draftLatLng = null;
 let markerLayer = L.layerGroup().addTo(map);
 let trackLayer = L.layerGroup().addTo(map);
+let userMarker = null;
+let userAccuracyCircle = null;
+let lastUserCoords = null;
 let watchId = null;
 let liveTrack = null;
 let livePolyline = null;
@@ -223,6 +239,47 @@ function initSelects() {
     catSel.add(new Option(`${v.emoji} ${v.label}`, k));
     filterSel.add(new Option(`${v.emoji} ${v.label}`, k));
   });
+}
+
+// Постоянное отслеживание позиции пользователя «Я»
+const userIcon = L.divIcon({
+  className: '',
+  html: '<div class="user-marker">Я</div>',
+  iconSize: [26, 26],
+  iconAnchor: [13, 13]
+});
+
+function updateUserLocation(pos, centerMap = false) {
+  const lat = pos.coords.latitude;
+  const lng = pos.coords.longitude;
+  const acc = pos.coords.accuracy || 0;
+  lastUserCoords = { lat, lng };
+
+  if (!userMarker) {
+    userMarker = L.marker([lat, lng], { icon: userIcon, interactive: false, zIndexOffset: 900 }).addTo(map);
+  } else {
+    userMarker.setLatLng([lat, lng]);
+  }
+
+  if (acc > 0 && acc < 1500) {
+    if (!userAccuracyCircle) {
+      userAccuracyCircle = L.circle([lat, lng], {
+        radius: acc, color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 0.12, weight: 1, interactive: false
+      }).addTo(map);
+    } else {
+      userAccuracyCircle.setLatLng([lat, lng]).setRadius(acc);
+    }
+  }
+
+  if (centerMap) map.setView([lat, lng], 15);
+}
+
+if (navigator.geolocation) {
+  navigator.geolocation.watchPosition(
+    pos => updateUserLocation(pos, false),
+    () => {},
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+  );
 }
 
 document.querySelectorAll('.tabs button').forEach(btn => {
@@ -251,9 +308,10 @@ map.on('click', e => {
 });
 
 document.getElementById('gpsPinBtn').onclick = () => {
+  if (lastUserCoords) return openPinModal(lastUserCoords.lat, lastUserCoords.lng);
   if (!navigator.geolocation) return alert('GPS недоступен');
   navigator.geolocation.getCurrentPosition(
-    pos => openPinModal(pos.coords.latitude, pos.coords.longitude),
+    pos => { updateUserLocation(pos, false); openPinModal(pos.coords.latitude, pos.coords.longitude); },
     err => alert('Ошибка GPS: ' + err.message),
     { enableHighAccuracy: true }
   );
@@ -264,7 +322,15 @@ document.getElementById('openModalFromList').onclick = () => {
   openPinModal(c.lat, c.lng);
 };
 
-document.getElementById('myLocBtn').onclick = () => map.locate({ setView: true, maxZoom: 15 });
+document.getElementById('myLocBtn').onclick = () => {
+  if (lastUserCoords) return map.setView([lastUserCoords.lat, lastUserCoords.lng], 15);
+  if (!navigator.geolocation) return alert('GPS недоступен');
+  navigator.geolocation.getCurrentPosition(
+    pos => updateUserLocation(pos, true),
+    err => alert('Ошибка GPS: ' + err.message),
+    { enableHighAccuracy: true }
+  );
+};
 
 const modal = document.getElementById('pinModal');
 function openPinModal(lat, lng) {
@@ -308,6 +374,7 @@ document.getElementById('recBtn').onclick = () => {
     btn.textContent = '⏹ Стоп';
     btn.classList.add('warn');
     watchId = navigator.geolocation.watchPosition(pos => {
+      updateUserLocation(pos, false);
       liveTrack.points.push({ lat: pos.coords.latitude, lng: pos.coords.longitude, t: Date.now() });
       status.textContent = `${liveTrack.points.length} т. · ${calcKm(liveTrack.points).toFixed(2)} км`;
       if (livePolyline) map.removeLayer(livePolyline);
@@ -383,7 +450,12 @@ document.getElementById('filterCat').onchange = renderPinsList;
 
 function makeIcon(cat) {
   const emoji = (CATEGORIES[cat] || CATEGORIES.otherbirds).emoji;
-  return L.divIcon({ className: '', html: `<div class="pin-emoji">${emoji}</div>`, iconSize: [32, 32], iconAnchor: [16, 16] });
+  return L.divIcon({ className: '', html: `<div class="pin-emoji">${emoji}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] });
+}
+
+function popupHtml(p) {
+  const cfg = CATEGORIES[p.cat] || CATEGORIES.otherbirds;
+  return `<b>${cfg.emoji} ${esc(p.title)}</b><br><span style="opacity:.8">${esc(cfg.label)}${p.season ? ' · ' + esc(p.season) : ''}</span>${p.note ? '<br>' + esc(p.note) : ''}`;
 }
 
 function renderAll() {
@@ -392,10 +464,27 @@ function renderAll() {
 
   markerLayer.clearLayers();
   pins.forEach(p => {
-    const cfg = CATEGORIES[p.cat] || CATEGORIES.otherbirds;
-    L.marker([p.lat, p.lng], { icon: makeIcon(p.cat) })
-      .bindPopup(`<b>${cfg.emoji} ${esc(p.title)}</b><br><span style="opacity:.8">${esc(cfg.label)}${p.season ? ' · ' + esc(p.season) : ''}</span><br>${esc(p.note || '')}`)
+    const marker = L.marker([p.lat, p.lng], { icon: makeIcon(p.cat), draggable: true })
+      .bindPopup(popupHtml(p))
       .addTo(markerLayer);
+
+    let isDragging = false;
+    marker.on('dragstart', () => {
+      isDragging = true;
+      marker.closePopup();
+    });
+    marker.on('dragend', e => {
+      const ll = e.target.getLatLng();
+      p.lat = ll.lat;
+      p.lng = ll.lng;
+      save(DB_PINS, pins);
+      marker.setPopupContent(popupHtml(p));
+      renderPinsList();
+      setTimeout(() => { isDragging = false; }, 120);
+    });
+    marker.on('click', () => {
+      if (!isDragging) marker.openPopup();
+    });
   });
 
   trackLayer.clearLayers();
